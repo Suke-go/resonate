@@ -129,7 +129,7 @@ pub(super) unsafe fn run(s: &Shared, id: u32, setup: Setup) -> Res<()> {
                     };
                     for frame in buf.chunks_exact(n) {
                         let x = frame[ch];
-                        if !x.is_finite() || x.abs() >= 0.97 {
+                        if !x.is_finite() {
                             status.failed.store(true, Relaxed);
                             return;
                         }
@@ -195,6 +195,7 @@ pub(super) unsafe fn run(s: &Shared, id: u32, setup: Setup) -> Res<()> {
     let mut clock = 0;
     let mut rate = Bridge::new(FS as u32, oc.sample_rate.0);
     let mut model = Model::new();
+    let mut monitor = OutputStage::default();
     let mut dsp = Dsp::new();
     let mut armed = false;
     let mut work = Vec::with_capacity(CAP);
@@ -202,7 +203,7 @@ pub(super) unsafe fn run(s: &Shared, id: u32, setup: Setup) -> Res<()> {
     let (mut peak, mut outpeak) = (0f32, 0f32);
     let prefill = (oc.sample_rate.0 / 32) as usize;
     loop {
-        let (params, on) = {
+        let (params, on, mut tone) = {
             let mut b = s.lock().unwrap();
             if b.id != id {
                 break;
@@ -214,17 +215,19 @@ pub(super) unsafe fn run(s: &Shared, id: u32, setup: Setup) -> Res<()> {
                 b.report.phase = "running".into();
                 b.report.armed = setup.demo;
             }
-            (b.params, b.report.armed)
+            (b.params, b.report.armed, std::mem::take(&mut b.tone))
         };
         if health.failed.load(Relaxed) {
             return Err("入力過大または機器エラー。入力ゲインと接続を確認してください。".into());
         }
+        let testing = tone.left > 0 && !on && !setup.demo;
         if armed != on {
             health.playing.store(false, Relaxed);
             render.lock().unwrap().clear();
             capture.lock().unwrap().clear();
             armed = on;
             dsp.reset_memory();
+            monitor = OutputStage::default();
             rate.prev = 0.;
             outpeak = 0.;
         }
@@ -261,15 +264,16 @@ pub(super) unsafe fn run(s: &Shared, id: u32, setup: Setup) -> Res<()> {
                 let y = dsp.sample(x, &p, true);
                 model.feed(y);
                 let lim = 10f32.powf(params.limit / 20.);
-                lim * (y * 10f32.powf(params.gain.min(0.) / 20.) / lim).tanh()
+                monitor.process(y * 10f32.powf(params.gain.min(0.) / 20.), lim)
             } else {
                 dsp.sample(x, &params, armed)
             };
             if dsp.clipping {
                 return Err("入力過大で停止しました".into());
             }
+            let v = if testing { tone.next() } else { v };
             outpeak = outpeak.max(v.abs());
-            if armed {
+            if armed || testing {
                 rate.push(v, |val| buffer.push(val))
             }
         }
@@ -287,15 +291,32 @@ pub(super) unsafe fn run(s: &Shared, id: u32, setup: Setup) -> Res<()> {
                 health.playing.store(true, Relaxed)
             }
         }
+        if testing {
+            let mut b = s.lock().unwrap();
+            if b.id != id {
+                break;
+            }
+            b.report.testing = tone.left > 0;
+            b.tone = tone;
+        }
         if last.elapsed().as_millis() >= 60 {
             let mut b = s.lock().unwrap();
             if b.id != id {
                 break;
             }
             let r = &mut b.report;
+            r.hot = dsp.hot > 0;
+            r.retreat = dsp.retreat;
+            r.balance = dsp.take_balance().filter(|_| armed && !setup.demo);
             r.peak = peak;
             r.out = outpeak;
             r.freq = dsp.freq;
+            r.notches = dsp.notch_centers();
+            r.limiting = if setup.demo {
+                monitor.reduction()
+            } else {
+                dsp.output.reduction()
+            };
             r.reduction = dsp.reduction;
             r.seconds = start.elapsed().as_secs_f32();
             r.drops = health.drops.load(Relaxed);

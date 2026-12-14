@@ -19,7 +19,7 @@ impl Default for Params {
             mode: 1,
             gain: -36.,
             depth: 18.,
-            recovery: 25.,
+            recovery: 8.,
             delay: 430.,
             floor: 55.,
             ceiling: 900.,
@@ -30,7 +30,7 @@ impl Default for Params {
 impl Params {
     pub fn valid(&self) -> bool {
         self.mode < 4
-            && (-60.0..=24.0).contains(&self.gain)
+            && (-60.0..=0.0).contains(&self.gain)
             && (0.0..=36.0).contains(&self.depth)
             && (3.0..=120.0).contains(&self.recovery)
             && (70.0..=1800.0).contains(&self.delay)
@@ -126,7 +126,140 @@ impl Analyzer {
         Some((k as f32 + delta) * 12000. / LEN as f32)
     }
 }
+
+// Subtract a unity-peak bandpass from the recombined signal, including echoes.
+// f64 keeps cancellation accurate for low frequencies at 48 kHz.
+#[derive(Default, Clone, Copy)]
+struct Notch {
+    hz: f32,
+    a: f64,
+    b: f64,
+    c: f64,
+    u: f64,
+    v: f64,
+    mix: f64,
+    target: f64,
+    remaining: f32,
+}
+impl Notch {
+    fn tune(&mut self, hz: f32) {
+        let w = std::f64::consts::TAU * hz as f64 / FS as f64;
+        let a = w.sin() / (2. * 14.);
+        *self = Self {
+            hz,
+            a: a / (1. + a),
+            b: 2. * w.cos() / (1. + a),
+            c: (a - 1.) / (1. + a),
+            ..Self::default()
+        };
+    }
+    fn run(&mut self, x: f64) -> f64 {
+        if self.hz == 0. {
+            return x;
+        }
+        let y = self.a * x + self.u;
+        self.u = self.b * y + self.v;
+        self.v = self.c * y - self.a * x;
+        self.mix += (self.target - self.mix) * 0.00012;
+        x - self.mix * y
+    }
+}
+#[derive(Default)]
+struct Suppression {
+    slots: [Notch; 6],
+    candidate: f32,
+    ticks: u32,
+}
+impl Suppression {
+    fn observe(&mut self, f: f32, p: &Params) {
+        if f < 35. || f > 2400. {
+            self.ticks = 0;
+            return;
+        }
+        if self.ticks == 0 || (f - self.candidate).abs() > (f * 0.008).max(0.8) {
+            self.candidate = f;
+            self.ticks = 1;
+            return;
+        }
+        self.candidate += (f - self.candidate) * 0.25;
+        self.ticks += 1;
+        // 12 consecutive FFT hops span 1.88 s, plus the analysis window.
+        if self.ticks < 12 {
+            return;
+        }
+        let center = self.candidate;
+        let i = self
+            .slots
+            .iter()
+            .position(|s| s.hz > 0. && (center - s.hz).abs() < (center * 0.004).max(0.25))
+            .or_else(|| self.slots.iter().position(|s| s.hz == 0.));
+        if let Some(i) = i {
+            let s = &mut self.slots[i];
+            if s.hz == 0. {
+                s.tune(center)
+            }
+            s.remaining = p.recovery;
+        }
+        self.ticks = 0;
+    }
+    fn advance(&mut self, p: &Params, enabled: bool) {
+        if !enabled {
+            self.ticks = 0;
+        }
+        for s in &mut self.slots {
+            if s.hz == 0. {
+                continue;
+            }
+            s.remaining = if enabled {
+                (s.remaining - 0.01).max(0.)
+            } else {
+                0.
+            };
+            let depth = (p.depth * 2.).min(40.) * (s.remaining / (p.recovery * 0.25)).min(1.);
+            s.target = 1. - 10f64.powf(-depth as f64 / 20.);
+            if s.remaining == 0. && s.mix < 0.00001 {
+                *s = Notch::default()
+            }
+        }
+    }
+}
+
+// Keep the waveform linear over each cycle. The maximum of three
+// 15 ms windows holds even a 35 Hz peak through the next half-cycle.
+#[derive(Default)]
+pub struct OutputStage {
+    peaks: [f32; 3],
+    pos: usize,
+    envelope: f32,
+}
+impl OutputStage {
+    pub fn process(&mut self, x: f32, ceiling: f32) -> f32 {
+        const BLOCK: usize = FS * 15 / 1000;
+        let slot = self.pos / BLOCK;
+        if self.pos % BLOCK == 0 {
+            self.peaks[slot] = 0.;
+        }
+        self.pos = (self.pos + 1) % (BLOCK * 3);
+        let ratio = x.abs() / ceiling;
+        self.peaks[slot] = self.peaks[slot].max(ratio);
+        let peak = self.peaks[0].max(self.peaks[1]).max(self.peaks[2]);
+        // Instant attack, 180 ms release. No makeup gain or lookahead.
+        self.envelope = (self.envelope * 0.99988427).max(peak);
+        let e = self.envelope;
+        let gain = if e < 0.001 { 1. } else { e.tanh() / e };
+        (x * gain).clamp(-ceiling, ceiling)
+    }
+    pub fn reduction(&self) -> f32 {
+        let e = self.envelope;
+        if e < 0.001 {
+            0.
+        } else {
+            -db(e.tanh() / e)
+        }
+    }
+}
 pub struct Dsp {
+    suppression: Suppression,
     analyzer: Analyzer,
     bands: [Band; N],
     pub level: [f32; N],
@@ -140,7 +273,8 @@ pub struct Dsp {
     low: f32,
     high: f32,
     amp: f32,
-    limit: f32,
+    pub output: OutputStage,
+    equalizer: [Band; N],
     ring: Vec<f32>,
     write: usize,
     lag: f32,
@@ -149,10 +283,15 @@ pub struct Dsp {
     pub freq: f32,
     waves: [f32; 4],
     pub clipping: bool,
+    pub hot: usize,
+    pub retreat: f32,
+    input_trim: f32,
+    energies: [f64; 2],
 }
 impl Dsp {
     pub fn new() -> Self {
         Self {
+            suppression: Suppression::default(),
             analyzer: Analyzer::new(),
             bands: std::array::from_fn(|i| Band::new(hz(i), 5.5)),
             level: [0.; N],
@@ -166,7 +305,8 @@ impl Dsp {
             low: 0.008,
             high: 0.12,
             amp: 0.,
-            limit: 0.001,
+            output: OutputStage::default(),
+            equalizer: std::array::from_fn(|i| Band::new(hz(i), 5.5)),
             ring: vec![0.; FS * 2],
             write: 0,
             lag: 20640.,
@@ -175,11 +315,27 @@ impl Dsp {
             freq: 0.,
             waves: [0.; 4],
             clipping: false,
+            hot: 0,
+            retreat: 0.,
+            input_trim: 1.,
+            energies: [0.; 2],
         }
     }
-    fn update(&mut self, p: &Params) {
+    fn update(&mut self, p: &Params, armed: bool) {
         let mut peak = 0.;
         let mut idx = 0;
+        // Outer loop at 100 Hz, slower than the output limiter. A dead band
+        // avoids chasing single-cycle peaks and the user's gain is a ceiling.
+        if armed && p.mode % 2 == 1 && p.depth > 0. {
+            let pressure = self.output.reduction();
+            if pressure > 2. {
+                self.retreat = (self.retreat + 0.02).min(6.);
+            } else if pressure < 0.8 {
+                self.retreat = (self.retreat - 0.005).max(0.);
+            }
+        } else {
+            self.retreat = 0.;
+        }
         for i in 0..N {
             self.level[i] = self.level[i] * 0.8 + self.power[i] / 480. * 0.2;
             self.power[i] = 0.;
@@ -190,7 +346,11 @@ impl Dsp {
         }
 
         for i in 0..N {
-            let active = (self.level[i] / (peak + 1e-8)).powi(2) * (peak / (peak + 1e-7));
+            let active = if armed && p.mode % 2 == 1 && p.depth > 0. {
+                (self.level[i] / (peak + 1e-8)).powi(2) * (peak / (peak + 1e-7))
+            } else {
+                0.
+            };
             self.fatigue[i] =
                 (self.fatigue[i] * (-0.01 / p.recovery).exp() + active * 0.01 / 9.).min(1.5);
         }
@@ -214,46 +374,61 @@ impl Dsp {
         self.high = 1. - (-TAU * p.ceiling / FS as f32).exp();
     }
     pub fn sample(&mut self, raw: f32, p: &Params, armed: bool) -> f32 {
-        if !raw.is_finite() || raw.abs() >= 0.97 {
+        if !raw.is_finite() {
             self.clipping = true;
             return 0.;
         }
+        // A full-scale transient is valid PCM. Keep monitoring and ease down the return.
+        let raw = raw.clamp(-1., 1.);
+        if raw.abs() >= 0.97 {
+            self.hot = FS / 2;
+        } else {
+            self.hot = self.hot.saturating_sub(1);
+        }
+        let (target, rate) = if self.hot > 0 {
+            (0.5, 0.01)
+        } else {
+            (1., 0.00004)
+        };
+        self.input_trim += (target - self.input_trim) * rate;
         self.hp += self.low * (raw - self.hp);
         self.lp += self.high * (raw - self.hp - self.lp);
         self.top += self.high * (self.lp - self.top);
         let x = self.top;
+        let enabled = armed && p.mode % 2 == 1 && p.depth > 0.;
         if let Some(f) = self.analyzer.tick(x) {
+            if enabled {
+                self.suppression.observe(f, p)
+            }
             self.freq = f;
         }
-        let mut bank = 0.;
+        // Analyse in parallel but only subtract the fatigued part in series.
+        // With depth zero this is exactly the direct signal.
+        let mut bank = x;
         for i in 0..N {
             let y = self.bands[i].run(x);
             self.power[i] += y * y;
             self.weight[i] += 0.0006 * (self.target[i] - self.weight[i]);
-            bank += y * self.weight[i]
+            bank -= (1. - self.weight[i]) * self.equalizer[i].run(bank);
         }
         self.frames += 1;
         if self.frames == 480 {
             self.frames = 0;
-            self.update(p)
+            self.suppression.advance(p, enabled);
+            self.update(p, armed)
         }
         self.lag += 0.00008 * (p.delay * 48. - self.lag);
         let n = self.ring.len();
         let a = (n + self.write - self.lag as usize) % n;
         let echo = self.ring[a] + self.lag.fract() * (self.ring[(a + n - 1) % n] - self.ring[a]);
-        let source = if p.mode == 3 { bank * 0.65 } else { x };
+        let source = if p.mode == 3 { bank } else { x };
         self.ring[self.write] = if armed {
             (source + echo * 0.63).tanh()
         } else {
             0.
         };
         self.write = (self.write + 1) % n;
-        let variants = [
-            x,
-            bank * 0.65,
-            0.38 * x + echo * 0.75,
-            0.32 * source + 0.82 * echo,
-        ];
+        let variants = [x, bank, 0.38 * x + echo * 0.75, 0.32 * source + 0.82 * echo];
         let mut y = 0.;
         for i in 0..4 {
             self.waves[i] += 0.00075 * ((if i == p.mode { 1. } else { 0. }) - self.waves[i]);
@@ -263,9 +438,16 @@ impl Dsp {
             self.amp = 0.;
             return 0.;
         }
-        self.amp += 0.00025 * (10f32.powf(p.gain / 20.) - self.amp);
-        self.limit = 10f32.powf(p.limit / 20.);
-        let out = self.limit * (y * self.amp / self.limit).tanh();
+        self.amp += 0.00025 * (10f32.powf((p.gain - self.retreat) / 20.) - self.amp);
+        let limit = 10f32.powf(p.limit / 20.);
+        let y = self
+            .suppression
+            .slots
+            .iter_mut()
+            .fold(y as f64, |x, s| s.run(x)) as f32;
+        let out = self.output.process(y * self.amp * self.input_trim, limit);
+        self.energies[0] += (raw as f64).powi(2);
+        self.energies[1] += (out as f64).powi(2);
         if !out.is_finite() {
             self.clipping = true;
             0.
@@ -315,6 +497,124 @@ impl Model {
 mod test {
     use super::*;
     #[test]
+    fn sustained_peak_and_release() {
+        let mut d = Dsp::new();
+        let p = Params {
+            recovery: 5.,
+            ..Params::default()
+        };
+        let mut energy = [0.; 5];
+        for i in 0..FS * 5 {
+            let v = d.sample(0.05 * (TAU * 353.9 * i as f32 / FS as f32).sin(), &p, true);
+            energy[i / FS] += v * v;
+            if i == FS {
+                assert_eq!(d.notch_centers(), [0.; 6]);
+            }
+        }
+        println!(
+            "353.9 Hz change {} dB",
+            10. * (energy[4] / energy[1]).log10()
+        );
+        assert!((d.notch_centers()[0] - 353.9).abs() < 0.2);
+        assert!(energy[4] < energy[1] * 0.01);
+        for _ in 0..FS * 8 {
+            d.sample(0., &p, true);
+        }
+        assert_eq!(d.notch_centers(), [0.; 6]);
+    }
+    #[test]
+    fn output_is_linear_on_a_held_tone_and_obeys_ceiling_changes() {
+        let mut stage = OutputStage::default();
+        let mut error = 0f32;
+        for i in 0..FS {
+            let x = 0.2 * (TAU * 375. * i as f32 / FS as f32).sin();
+            let v = stage.process(x, 0.05);
+            assert!(v.abs() <= 0.05);
+            if i > FS / 2 {
+                error = error.max((v - x * 4f32.tanh() / 4.).abs());
+            }
+        }
+        assert!(error < 1e-6);
+        assert!(stage.process(-0.5, 0.01).abs() <= 0.01);
+        for _ in 0..FS * 2 {
+            stage.process(0., 0.01);
+        }
+        assert!(stage.reduction() < 0.01);
+    }
+    #[test]
+    fn no_fatigue_matches_direct() {
+        let mut a = Dsp::new();
+        let mut b = Dsp::new();
+        let p = Params {
+            depth: 0.,
+            ..Params::default()
+        };
+        let direct = Params { mode: 0, ..p };
+        for i in 0..FS {
+            let x = 0.3 * (TAU * 353.9 * i as f32 / FS as f32).sin();
+            assert_eq!(a.sample(x, &p, true), b.sample(x, &direct, true));
+        }
+    }
+    #[test]
+    fn peak_does_not_disconnect_or_train_fatigue_in_mute() {
+        let mut d = Dsp::new();
+        let mut p = Params::default();
+        for i in 0..FS {
+            assert_eq!(d.sample((i as f32 * 0.045).sin(), &p, false), 0.);
+        }
+        assert_eq!(d.fatigue, [0.; N]);
+        assert!(!d.clipping && d.hot > 0);
+        d.reset_memory();
+        p.mode = 0;
+        for i in 0..FS * 2 {
+            let v = d.sample(0.2 * (i as f32 * 0.045).sin(), &p, true);
+            assert!(v.abs() < 0.051);
+            if i == FS {
+                d.take_balance();
+            }
+        }
+        assert_eq!(d.hot, 0);
+        let balance = d.take_balance().unwrap();
+        assert!((-40. ..-36.).contains(&balance));
+        assert!(!d.clipping);
+    }
+    #[test]
+    fn feedback_backs_off_then_recovers() {
+        let mut d = Dsp::new();
+        let p = Params {
+            gain: -2.,
+            ..Params::default()
+        };
+        for i in 0..FS {
+            d.sample(0.45 * (TAU * 353.9 * i as f32 / FS as f32).sin(), &p, true);
+        }
+        let cut = d.retreat;
+        assert!((1.5..=2.).contains(&cut));
+        for _ in 0..FS * 2 {
+            d.sample(0., &p, true);
+        }
+        assert!(d.retreat > 0. && d.retreat < cut);
+        for _ in 0..FS * 4 {
+            d.sample(0., &p, true);
+        }
+        assert_eq!(d.retreat, 0.);
+    }
+    #[test]
+    fn return_gain_range() {
+        for gain in [-60., -5., -4., -2.1, -2., -1.9, -0.1, 0.] {
+            assert!(Params {
+                gain,
+                ..Params::default()
+            }
+            .valid());
+        }
+        assert!(!Params {
+            gain: 0.1,
+            ..Params::default()
+        }
+        .valid());
+    }
+    #[test]
     fn mute_limit_trip() {
         let mut d = Dsp::new();
         let mut p = Params::default();
@@ -354,7 +654,27 @@ mod test {
 }
 
 impl Dsp {
+    pub fn notch_centers(&self) -> [f32; 6] {
+        self.suppression
+            .slots
+            .map(|s| if s.mix > 0.1 { s.hz } else { 0. })
+    }
+    pub fn take_balance(&mut self) -> Option<f32> {
+        let [input, output] = std::mem::take(&mut self.energies);
+        if input < 1e-9 || output < 1e-16 {
+            None
+        } else {
+            Some((10. * (output / input).log10()) as f32)
+        }
+    }
     pub fn reset_memory(&mut self) {
+        self.retreat = 0.;
+        self.energies = [0.; 2];
+        self.fatigue.fill(0.);
+        self.weight.fill(1.);
+        self.target.fill(1.);
+        self.output = OutputStage::default();
+        self.suppression = Suppression::default();
         self.ring.fill(0.);
         self.amp = 0.;
     }

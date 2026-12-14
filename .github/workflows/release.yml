@@ -9,7 +9,6 @@ permissions:
   contents: read
 jobs:
   build:
-    if: github.event.head_commit.message != 'Package v0.1.0 DMGs from published Mac apps'
     strategy:
       fail-fast: false
       matrix:
@@ -73,38 +72,8 @@ jobs:
             Resonate-*.zip
             Resonate-*.dmg
           if-no-files-found: error
-  dmg:
-    if: github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Package v0.1.0 DMGs from published Mac apps'
-    runs-on: macos-15
-    permissions:
-      contents: write
-    steps:
-      - name: Package existing release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          gh release download v0.1.0 -p 'Resonate-*.zip' -p SHA256SUMS.txt
-          shasum -a 256 -c SHA256SUMS.txt
-          for platform in macos-arm64 macos-x64; do
-            base="Resonate-$platform"
-            ditto -x -k "$base.zip" "$platform"
-            mkdir disk
-            ditto "$platform/Resonate.app" disk/Resonate.app
-            codesign --verify --strict disk/Resonate.app
-            ln -s /Applications disk/Applications
-            hdiutil create -volname Resonate -srcfolder disk -fs HFS+ -format UDZO "$base.dmg"
-            hdiutil verify "$base.dmg"
-            mv disk "$platform/disk"
-          done
-          shasum -a 256 *.zip *.dmg > SHA256SUMS.txt
-          gh release upload v0.1.0 *.dmg SHA256SUMS.txt --clobber
-          gh release view v0.1.0 --json body --jq .body > notes.md
-          sed -i '' 's/macos-arm64.zip/macos-arm64.dmg/g;s/macos-x64.zip/macos-x64.dmg/g;s/展開した Resonate.app を使用してください。/DMG を開いて Resonate.app を Applications にドラッグしてください。/' notes.md
-          gh release edit v0.1.0 --notes-file notes.md
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Release v0.2.0')
     runs-on: ubuntu-latest
     needs: build
     permissions:
@@ -122,10 +91,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          python3 -c 'import os,tomllib,plistlib;v=tomllib.load(open("Cargo.toml","rb"))["package"]["version"];assert "v"+v==os.environ["GITHUB_REF_NAME"];assert plistlib.load(open("Info.plist","rb"))["CFBundleShortVersionString"]==v'
+          export VERSION="$GITHUB_REF_NAME"
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then export VERSION=v0.2.0; fi
+          python3 -c 'import os,tomllib,plistlib;v=tomllib.load(open("Cargo.toml","rb"))["package"]["version"];assert "v"+v==os.environ["VERSION"];assert plistlib.load(open("Info.plist","rb"))["CFBundleShortVersionString"]==v'
           cd dist
           for os in windows-x64 macos-x64 macos-arm64; do unzip -tq "Resonate-$os.zip"; done
           test -s Resonate-macos-arm64.dmg
           test -s Resonate-macos-x64.dmg
           sha256sum *.zip *.dmg > SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Resonate $GITHUB_REF_NAME" --notes-file ../RELEASE.md *.zip *.dmg SHA256SUMS.txt
+          gh release create "$VERSION" --target "$GITHUB_SHA" --title "Resonate $VERSION" --notes-file ../RELEASE.md *.zip *.dmg SHA256SUMS.txt

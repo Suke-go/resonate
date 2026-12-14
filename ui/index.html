@@ -11,19 +11,21 @@
 <label>出力デバイス<select id="output"></select></label>
 <label>アンプへの出力<select id="route"><option value="1">L　/　左のみ</option><option value="2">R　/　右のみ</option><option value="0">L + R　/　同じ音</option></select></label>
 <div class="meters">
-<div class="row">IN <span id="inDb">— dBFS</span></div><div class="meter"><i id="inBar"></i></div>
-<div class="row">OUT <span id="outDb">— dBFS</span></div><div class="meter"><i id="outBar"></i></div>
+<div class="row"><span id="inputLabel">IN</span><span id="inDb">— dBFS</span></div><div class="meter"><i id="inBar"></i></div>
+<div class="row"><span id="outputLabel">OUT</span><span id="outDb">— dBFS</span></div><div class="meter"><i id="outBar"></i></div>
+<div class="row" title="同じ処理区間の入出力の実効値差。反復音を含みます"><span id="balance">入出力差 —</span><span class="orange" id="hot"></span></div>
 </div>
 <button id="connect" class="big">入力を計測</button>
+<button id="tone" class="big" disabled>出力テスト　440 Hz / −44 dBFS</button>
 <button id="arm" class="big" disabled>アンプへの出力を開く</button>
 <p id="hint">アンプの音量を絞り、USB機器のダイレクトモニターを切ってから接続してください。</p>
 </aside>
 <section>
 <div class="analyzer">
 <div class="row"><div><small>PEAK FREQUENCY</small><div class="num"><span id="hz">—</span> <em>Hz</em></div></div>
-<div class="right"><small>帯域の減衰量</small><div class="num orange"><span id="red">0.0</span> <em>dB</em></div></div></div>
+<div class="right"><small>帯域の設定減衰量</small><div class="num orange"><span id="red">0.0</span> <em>dB</em></div></div></div>
 <canvas width="1320" height="284"></canvas>
-<div class="key"><span>●　入力レベル</span><span class="orange">●　疲労による減衰</span><span id="drops">DROPS　0</span></div>
+<div class="key"><span>●　入力レベル</span><span class="orange">●　疲労による減衰</span><span id="notches"></span><span id="drops">DROPS　0</span></div>
 </div>
 <div class="row algo"><h2>自己再生</h2><button id="reset">初期値に戻す</button></div>
 <nav>
@@ -31,14 +33,20 @@
 </nav>
 <p id="explain"></p>
 <div class="grid">
-<label>戻しゲイン <output></output><input id="gain" type="range" min="-60" max="24" step="1" value="-36"></label>
+<label>戻しゲイン <output></output><input id="gain" type="range" min="-60" max="0" step="0.1" value="-36"></label>
+<div id="trim">
+<button id="preset" title="FB消音中に −2 dB に設定">−2 dB</button>
+<button id="down" aria-label="戻しゲインを0.1 dB下げる">−0.1</button>
+<label>微調整　−4 〜 0 dB<input type="range" id="fine" min="-4" max="0" step="0.1" value="-4" disabled></label>
+<button id="up" aria-label="戻しゲインを0.1 dB上げる">+0.1</button>
+</div>
 <label>出力上限 <output></output><input id="limit" type="range" min="-42" max="-12" step="1" value="-26"></label>
 <label>疲労の強さ <output></output><input id="depth" type="range" min="0" max="36" step="1" value="18"></label>
-<label>回復時間 <output></output><input id="recovery" type="range" min="3" max="120" value="25"></label>
+<label>回復時間 <output></output><input id="recovery" type="range" min="3" max="120" value="8"></label>
 <label>低域カット <output></output><input id="floor" type="range" min="35" max="300" value="55"></label>
 <label>高域カット <output></output><input id="ceiling" type="range" min="350" max="2400" step="10" value="900"></label>
 <label>反復の間隔 <output></output><input id="delay" type="range" min="70" max="1800" step="10" value="430"></label>
-<span class="info">AUDIO　/　48 kHz　/　MONO</span>
+<span class="info" id="limiting" title="自動は疲労モードの戻しゲイン抑制量、LIMIT は最終段の減衰量">AUDIO　/　48 kHz　/　MONO</span>
 </div>
 </section>
 </main>

@@ -84,15 +84,15 @@ modes.current(1)
 meters=label(b,'',font=('Consolas',12),foreground=mint)
 canvas=tk.Canvas(b,height=95,bg='#0b1010',highlightthickness=0);canvas.pack(fill='x',pady=4)
 sliders={}
-for k,name,lo,hi,init in [('gain','ゲイン dB',-60,24,-36),('limit','上限 dBFS',-42,-12,-26),('depth','疲労 dB',0,36,18),('recovery','回復 秒',3,120,25),('delay','反復 ms',70,1800,430),('floor','低域 Hz',35,300,55),('ceiling','高域 Hz',350,2400,900)]:
+for k,name,lo,hi,init in [('gain','ゲイン dB',-60,0,-36),('limit','上限 dBFS',-42,-12,-26),('depth','疲労 dB',0,36,18),('recovery','回復 秒',3,120,8),('delay','反復 ms',70,1800,430),('floor','低域 Hz',35,300,55),('ceiling','高域 Hz',350,2400,900)]:
  f=ttk.Frame(b);f.pack(fill='x',pady=3)
  ttk.Label(f,text=name,width=12).pack(side='left')
  n=ttk.Label(f,width=6,anchor='e');n.pack(side='right')
- x=ttk.Scale(f,from_=lo,to=hi,command=lambda val,n=n:n.configure(text=str(round(float(val)))))
+ x=ttk.Scale(f,from_=lo,to=hi,command=lambda val,n=n,k=k:n.configure(text=str(round(float(val),1) if k=="gain" else round(float(val)))))
  x.pack(fill='x',side='left',expand=True,pady=4);x.set(init);sliders[k]=x
 label(b,'緑  入力の強さ　　橙  疲労の深さ　　45 Hz → 2.42 kHz')
 session=0;armed=False
-def params():return dict(mode=modes.current(),**{k:round(x.get()) for k,x in sliders.items()})
+def params():return dict(mode=modes.current(),**{k:round(x.get(),1) if k=="gain" else round(x.get()) for k,x in sliders.items()})
 def locked(lock):
  for x in [inp,ch,out,route]:x.config(state='disabled' if lock or (demo.get() and x in (inp,ch)) else 'readonly')
  for x in [check,refresh,connect]:x.config(state='disabled' if lock else 'normal')

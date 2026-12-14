@@ -19,10 +19,23 @@ fn stop(s: State<Shared>) {
     audio::cancel(&s, "")
 }
 #[tauri::command]
+fn tone(s: State<Shared>, id: u32) -> Result<(), String> {
+    let mut b = s.lock().unwrap();
+    if b.id != id || b.report.phase != "running" || b.report.armed || b.report.testing {
+        return Err("Output must be muted".into());
+    }
+    b.tone.left = dsp::FS * 3 / 4;
+    b.report.testing = true;
+    Ok(())
+}
+#[tauri::command]
 fn arm(s: State<Shared>, id: u32, value: bool) -> Result<(), String> {
     let mut b = s.lock().unwrap();
     if b.id != id || b.report.phase != "running" {
         return Err("接続を確認してください".into());
+    }
+    if value && b.report.testing {
+        return Err("Test tone active".into());
     }
     b.report.armed = value;
     Ok(())
@@ -144,7 +157,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            devices, start, stop, arm, poll, ready
+            devices, start, stop, arm, tone, poll, ready
         ])
         .run(ctx)
         .expect("Tauri launch");

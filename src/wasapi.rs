@@ -133,6 +133,7 @@ pub(super) unsafe fn run(s: &Shared, id: u32, setup: Setup) -> Res<()> {
     let mut queue = VecDeque::with_capacity(16000);
     let mut d = Dsp::new();
     let mut model = Model::new();
+    let mut monitor = OutputStage::default();
     let mut armed = false;
     if s.lock().unwrap().id != id {
         return Ok(());
@@ -154,8 +155,9 @@ pub(super) unsafe fn run(s: &Shared, id: u32, setup: Setup) -> Res<()> {
     let mut outpeak = 0f32;
     let mut drops = 0;
     let mut live_started = false;
+    let mut fade = 0f32;
     loop {
-        let (p, on) = {
+        let (p, on, mut tone) = {
             let mut b = s.lock().unwrap();
             if b.id != id {
                 break;
@@ -167,12 +169,14 @@ pub(super) unsafe fn run(s: &Shared, id: u32, setup: Setup) -> Res<()> {
                 b.report.phase = "running".into();
                 b.report.armed = setup.demo
             }
-            (b.params, b.report.armed)
+            (b.params, b.report.armed, std::mem::take(&mut b.tone))
         };
+        let testing = tone.left > 0 && !on && !setup.demo;
         if armed != on {
             armed = on;
             queue.clear();
             d.reset_memory();
+            monitor = OutputStage::default();
             live_started = false
         }
         if let Some((_, reader, n)) = &cap {
@@ -217,6 +221,7 @@ pub(super) unsafe fn run(s: &Shared, id: u32, setup: Setup) -> Res<()> {
             }
             if queue.len() > 4800 {
                 queue.drain(..queue.len() - 1440);
+                live_started = false;
                 drops += 1;
             }
         }
@@ -227,7 +232,8 @@ pub(super) unsafe fn run(s: &Shared, id: u32, setup: Setup) -> Res<()> {
             let ptr = writer.GetBuffer(space as u32).map_err(err)?.cast::<f32>();
             let dest = std::slice::from_raw_parts_mut(ptr, space * channels);
             dest.fill(0.);
-            if !live_started && queue.len() >= 960 {
+            if !live_started && queue.len() >= space + 960 {
+                fade = 0.;
                 live_started = true
             }
             if !setup.demo && armed && live_started && queue.len() < space {
@@ -235,7 +241,9 @@ pub(super) unsafe fn run(s: &Shared, id: u32, setup: Setup) -> Res<()> {
                 live_started = false
             }
             for frame in dest.chunks_exact_mut(channels) {
-                let v = if setup.demo {
+                let v = if testing {
+                    tone.next()
+                } else if setup.demo {
                     let x = model.input();
                     peak = peak.max(x.abs());
                     let mut test = p;
@@ -245,12 +253,13 @@ pub(super) unsafe fn run(s: &Shared, id: u32, setup: Setup) -> Res<()> {
                     model.feed(y);
                     let lim = 10f32.powf(p.limit / 20.);
                     if armed {
-                        lim * (y * 10f32.powf(p.gain.min(0.) / 20.) / lim).tanh()
+                        monitor.process(y * 10f32.powf(p.gain.min(0.) / 20.), lim)
                     } else {
                         0.
                     }
                 } else if armed && live_started {
-                    queue.pop_front().unwrap_or(0.)
+                    fade = (fade + 1. / 240.).min(1.);
+                    queue.pop_front().unwrap_or(0.) * fade
                 } else {
                     0.
                 };
@@ -267,15 +276,32 @@ pub(super) unsafe fn run(s: &Shared, id: u32, setup: Setup) -> Res<()> {
         if last_out.elapsed() > Duration::from_secs(2) {
             return Err("出力が応答しません".into());
         }
+        if testing {
+            let mut b = s.lock().unwrap();
+            if b.id != id {
+                break;
+            }
+            b.report.testing = tone.left > 0;
+            b.tone = tone;
+        }
         if last.elapsed().as_millis() >= 60 {
             let mut b = s.lock().unwrap();
             if b.id != id {
                 break;
             }
             let r = &mut b.report;
+            r.hot = d.hot > 0;
+            r.retreat = d.retreat;
+            r.balance = d.take_balance().filter(|_| armed && !setup.demo);
             r.peak = peak;
             r.out = outpeak;
             r.freq = d.freq;
+            r.notches = d.notch_centers();
+            r.limiting = if setup.demo {
+                monitor.reduction()
+            } else {
+                d.output.reduction()
+            };
             r.reduction = d.reduction;
             r.drops = drops;
             r.seconds = start.elapsed().as_secs_f32();
@@ -289,7 +315,7 @@ pub(super) unsafe fn run(s: &Shared, id: u32, setup: Setup) -> Res<()> {
             outpeak = 0.;
             last = Instant::now();
         }
-        thread::sleep(Duration::from_millis(3))
+        thread::sleep(Duration::from_millis(2))
     }
     let _ = out.Stop();
     if let Some((c, _, _)) = cap {
