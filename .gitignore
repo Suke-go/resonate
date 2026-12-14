@@ -1,0 +1,9 @@
+/target/
+/gen/
+*.log
+/Resonate.exe
+__pycache__/
+*.pyc
+*.zip
+.DS_Store
+/dist/

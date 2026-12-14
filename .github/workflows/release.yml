@@ -1,0 +1,91 @@
+name: Build and release
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            platform: windows-x64
+          - os: macos-15
+            platform: macos-arm64
+          - os: macos-15-intel
+            platform: macos-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 65
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup update stable --no-self-update
+      - run: rustup default stable
+      - run: cargo test --locked
+      - run: cargo build --locked --release
+      - name: Package Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist
+          Copy-Item target/release/resonate.exe dist/Resonate.exe
+          Copy-Item Backup.pyw,README.md dist/
+          Compress-Archive -Path dist/* -DestinationPath "Resonate-$env:PLATFORM.zip"
+      - name: Package macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$PLATFORM" in
+            macos-arm64) arch=arm64 ;;
+            macos-x64) arch=x86_64 ;;
+          esac
+          lipo -verify_arch "$arch" target/release/resonate
+          app=dist/Resonate.app
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          cp README.md dist/
+          cp Info.plist "$app/Contents/"
+          plutil -lint "$app/Contents/Info.plist"
+          cp icons/icon.icns "$app/Contents/Resources/"
+          cp target/release/resonate "$app/Contents/MacOS/Resonate"
+          codesign --force --sign - "$app"
+          codesign --verify --strict "$app"
+          ditto -c -k --sequesterRsrc dist "Resonate-$PLATFORM.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: Resonate-*.zip
+          if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    needs: build
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish validated packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -c 'import os,tomllib,plistlib;v=tomllib.load(open("Cargo.toml","rb"))["package"]["version"];assert "v"+v==os.environ["GITHUB_REF_NAME"];assert plistlib.load(open("Info.plist","rb"))["CFBundleShortVersionString"]==v'
+          cd dist
+          for os in windows-x64 macos-x64 macos-arm64; do unzip -tq "Resonate-$os.zip"; done
+          sha256sum *.zip > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Resonate $GITHUB_REF_NAME" --notes-file ../RELEASE.md *.zip SHA256SUMS.txt

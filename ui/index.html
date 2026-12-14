@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="style.css"><title>Resonate</title></head>
+<body>
+<header><svg width="43" height="43" viewBox="0 0 44 44" fill="none" stroke-width="1.7" stroke="#a7edcd"><circle cx="22" cy="22" r="20"/><circle cx="22" cy="22" r="14"/><circle cx="22" cy="22" r="8" stroke="#ffb078"/></svg><div><strong>RESONATE</strong><small>FEEDBACK INSTRUMENT　 /　 01</small></div><span id="state">●　待機中</span><time>00:00</time><button id="panic">■　停止　 <kbd>Esc</kbd></button></header>
+<main>
+<aside>
+<div class="row"><h2>入出力</h2><button id="refresh">↻　再検出</button></div>
+<div class="toggle"><button id="real" class="active">USB 入力</button><button id="demo">仮想鉄箱</button></div>
+<label>入力デバイス<select id="input"></select></label>
+<label>コンタクトマイク<select id="channel"></select></label>
+<label>出力デバイス<select id="output"></select></label>
+<label>アンプへの出力<select id="route"><option value="1">L　/　左のみ</option><option value="2">R　/　右のみ</option><option value="0">L + R　/　同じ音</option></select></label>
+<div class="meters">
+<div class="row">IN <span id="inDb">— dBFS</span></div><div class="meter"><i id="inBar"></i></div>
+<div class="row">OUT <span id="outDb">— dBFS</span></div><div class="meter"><i id="outBar"></i></div>
+</div>
+<button id="connect" class="big">入力を計測</button>
+<button id="arm" class="big" disabled>アンプへの出力を開く</button>
+<p id="hint">アンプの音量を絞り、USB機器のダイレクトモニターを切ってから接続してください。</p>
+</aside>
+<section>
+<div class="analyzer">
+<div class="row"><div><small>PEAK FREQUENCY</small><div class="num"><span id="hz">—</span> <em>Hz</em></div></div>
+<div class="right"><small>帯域の減衰量</small><div class="num orange"><span id="red">0.0</span> <em>dB</em></div></div></div>
+<canvas width="1320" height="284"></canvas>
+<div class="key"><span>●　入力レベル</span><span class="orange">●　疲労による減衰</span><span id="drops">DROPS　0</span></div>
+</div>
+<div class="row algo"><h2>自己再生</h2><button id="reset">初期値に戻す</button></div>
+<nav>
+<button><small>01　DIRECT</small>基本 FB</button><button class="active"><small>02　FATIGUE</small>疲労と回復</button><button><small>03　ECHO</small>反復</button><button><small>04　HYBRID</small>疲労と反復</button>
+</nav>
+<p id="explain"></p>
+<div class="grid">
+<label>戻しゲイン <output></output><input id="gain" type="range" min="-60" max="24" step="1" value="-36"></label>
+<label>出力上限 <output></output><input id="limit" type="range" min="-42" max="-12" step="1" value="-26"></label>
+<label>疲労の強さ <output></output><input id="depth" type="range" min="0" max="36" step="1" value="18"></label>
+<label>回復時間 <output></output><input id="recovery" type="range" min="3" max="120" value="25"></label>
+<label>低域カット <output></output><input id="floor" type="range" min="35" max="300" value="55"></label>
+<label>高域カット <output></output><input id="ceiling" type="range" min="350" max="2400" step="10" value="900"></label>
+<label>反復の間隔 <output></output><input id="delay" type="range" min="70" max="1800" step="10" value="430"></label>
+<span class="info">AUDIO　/　48 kHz　/　MONO</span>
+</div>
+</section>
+</main>
+<footer id="msg" role="status">機器を確認中…</footer>
+<script src="app.js"></script></body></html>

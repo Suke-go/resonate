@@ -1,0 +1,29 @@
+[package]
+name = "resonate"
+version = "0.1.0"
+edition = "2021"
+build = "build.rs"
+
+[build-dependencies]
+tauri-build = { version="2", features=[] }
+
+[dependencies]
+tauri = { version="2", features=[] }
+serde = { version="1", features=["derive"] }
+serde_json = "1"
+rustfft = "6"
+[target.'cfg(target_os = "macos")'.dependencies]
+cpal = "=0.15.3"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version="0.62.2", features=["Win32_Media_Audio","Win32_System_Com","Win32_System_Com_StructuredStorage","Win32_Devices_FunctionDiscovery","Win32_UI_Shell_PropertiesSystem","Win32_System_Variant","Win32_System_Threading","Win32_Media_Multimedia","Win32_Media_KernelStreaming"] }
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.dev.package.resonate]
+opt-level=2

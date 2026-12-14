@@ -1,0 +1,33 @@
+{
+  "productName": "Resonate",
+  "version": "0.1.0",
+  "identifier": "studio.resonate.instrument",
+  "build": {
+    "frontendDist": "ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "Resonate  /  Feedback Instrument",
+        "width": 1140,
+        "height": 820,
+        "minWidth": 860,
+        "minHeight": 660,
+        "resizable": true,
+        "backgroundColor": "#101817"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost; img-src 'self' data:"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": [
+      "icons/icon.ico",
+      "icons/icon.icns",
+      "icons/icon.png"
+    ]
+  }
+}
