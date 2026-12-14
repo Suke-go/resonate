@@ -49,7 +49,7 @@ jobs:
             macos-arm64) arch=arm64 ;;
             macos-x64) arch=x86_64 ;;
           esac
-          lipo -verify_arch "$arch" target/release/resonate
+          lipo target/release/resonate -verify_arch "$arch"
           app=dist/Resonate.app
           mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
           cp README.md dist/
